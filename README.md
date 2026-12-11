@@ -227,22 +227,31 @@ function initMap() {
   }
 }
 
+function isTileOpen(col, row) {
+  if (row === 14 && (col < 0 || col >= COLS)) return true; // tunnel
+  if (col < 0 || col >= COLS || row < 0 || row >= ROWS) return false;
+  const tile = map[row][col];
+  return tile !== 1 && tile !== 4;
+}
+
 function resetPositions() {
-  // Exact center of tile (col 13, row 23) -> (13.5 * 16, 23.5 * 16)
+  // Pure grid tile coordinates + progress (0.0 to 1.0) toward next tile
   player = {
-    x: 13.5 * TILE,
-    y: 23.5 * TILE,
+    col: 13,
+    row: 23,
     dir: DIRS.LEFT,
     nextDir: DIRS.LEFT,
-    speed: 2
+    progress: 0,
+    speed: 0.13, // tiles per frame (~2.1 px/frame)
+    x: 13.5 * TILE,
+    y: 23.5 * TILE
   };
 
-  // Nakatapat lahat sa center ng open tiles para walang sabit
   ghosts = [
-    { name: 'Blinky', color: '#ef4444', x: 13.5 * TILE, y: 11.5 * TILE, dir: DIRS.LEFT,  speed: 1.75, state: 'chase', exitTimer: 0 },
-    { name: 'Pinky',  color: '#f472b6', x: 13.5 * TILE, y: 14.5 * TILE, dir: DIRS.UP,    speed: 1.7,  state: 'house', exitTimer: 60 },
-    { name: 'Inky',   color: '#38bdf8', x: 11.5 * TILE, y: 14.5 * TILE, dir: DIRS.RIGHT, speed: 1.65, state: 'house', exitTimer: 180 },
-    { name: 'Clyde',  color: '#fb923c', x: 15.5 * TILE, y: 14.5 * TILE, dir: DIRS.LEFT,  speed: 1.6,  state: 'house', exitTimer: 300 }
+    { name: 'Blinky', color: '#ef4444', col: 13, row: 11, dir: DIRS.LEFT,  progress: 0, speed: 0.11, state: 'chase', exitTimer: 0,   x: 13.5 * TILE, y: 11.5 * TILE },
+    { name: 'Pinky',  color: '#f472b6', col: 13, row: 14, dir: DIRS.UP,    progress: 0, speed: 0.105,state: 'house', exitTimer: 50,  x: 13.5 * TILE, y: 14.5 * TILE },
+    { name: 'Inky',   color: '#38bdf8', col: 11, row: 14, dir: DIRS.RIGHT, progress: 0, speed: 0.10, state: 'house', exitTimer: 160, x: 11.5 * TILE, y: 14.5 * TILE },
+    { name: 'Clyde',  color: '#fb923c', col: 15, row: 14, dir: DIRS.LEFT,  progress: 0, speed: 0.095,state: 'house', exitTimer: 270, x: 15.5 * TILE, y: 14.5 * TILE }
   ];
   frightenedTimer = 0;
 }
@@ -261,109 +270,111 @@ function startGame(e) {
   loop();
 }
 
-function isTileOpen(col, row) {
-  if (row === 14 && (col < 0 || col >= COLS)) return true; // Side tunnel
-  if (col < 0 || col >= COLS || row < 0 || row >= ROWS) return false;
-  const tile = map[row][col];
-  return tile !== 1 && tile !== 4;
+function wrapCol(c, r) {
+  if (r === 14) {
+    if (c < 0) return COLS - 1;
+    if (c >= COLS) return 0;
+  }
+  return c;
 }
 
-function wrapTunnel(entity) {
-  if (entity.x < -TILE / 2) entity.x = COLS * TILE + TILE / 2;
-  if (entity.x > COLS * TILE + TILE / 2) entity.x = -TILE / 2;
-}
-
-// Smooth tile-based movement: hindi na sasabit sa kanto
 function updatePlayer() {
-  const col = Math.floor(player.x / TILE);
-  const row = Math.floor(player.y / TILE);
-  const centerX = (col + 0.5) * TILE;
-  const centerY = (row + 0.5) * TILE;
-  const distToCenter = Math.hypot(player.x - centerX, player.y - centerY);
-
-  // Instant reverse anytime
+  // Allow instant 180-degree reversal mid-tile
   if (
+    player.progress > 0 &&
     player.nextDir !== DIRS.NONE &&
     player.nextDir.x === -player.dir.x &&
     player.nextDir.y === -player.dir.y
   ) {
+    player.col = wrapCol(player.col + player.dir.x, player.row);
+    player.row = player.row + player.dir.y;
+    player.progress = 1 - player.progress;
     player.dir = player.nextDir;
   }
 
-  // Kapag malapit sa center ng tile, check kung pwede lumiko sa nextDir
-  if (distToCenter <= player.speed) {
+  // At tile center (progress === 0), pick direction
+  if (player.progress === 0) {
     if (
       player.nextDir !== DIRS.NONE &&
-      isTileOpen(col + player.nextDir.x, row + player.nextDir.y)
+      isTileOpen(player.col + player.nextDir.x, player.row + player.nextDir.y)
     ) {
-      player.x = centerX;
-      player.y = centerY;
       player.dir = player.nextDir;
     }
 
-    // Kung pader ang nasa harap, huminto nang malinis sa center ng tile
-    if (!isTileOpen(col + player.dir.x, row + player.dir.y)) {
-      player.x = centerX;
-      player.y = centerY;
+    if (!isTileOpen(player.col + player.dir.x, player.row + player.dir.y)) {
+      player.dir = DIRS.NONE;
+      player.x = (player.col + 0.5) * TILE;
+      player.y = (player.row + 0.5) * TILE;
       return;
     }
   }
 
-  player.x += player.dir.x * player.speed;
-  player.y += player.dir.y * player.speed;
-  wrapTunnel(player);
+  if (player.dir !== DIRS.NONE) {
+    player.progress += player.speed;
+    if (player.progress >= 1) {
+      player.col = wrapCol(player.col + player.dir.x, player.row);
+      player.row = player.row + player.dir.y;
+      player.progress = 0;
 
-  // Kainin ang dot o power pellet
-  const newCol = Math.floor(player.x / TILE);
-  const newRow = Math.floor(player.y / TILE);
-  if (newRow >= 0 && newRow < ROWS && newCol >= 0 && newCol < COLS) {
-    const tile = map[newRow][newCol];
-    if (tile === 2) {
-      map[newRow][newCol] = 0;
-      addScore(10);
-      dotsRemaining--;
-    } else if (tile === 3) {
-      map[newRow][newCol] = 0;
-      addScore(50);
-      dotsRemaining--;
-      frightenedTimer = 420;
-      ghostCombo = 0;
-      ghosts.forEach(g => {
-        if (g.state === 'chase') {
-          g.dir = { x: -g.dir.x, y: -g.dir.y };
-        }
-      });
+      // Eat dot / pellet upon entering tile
+      const tile = map[player.row][player.col];
+      if (tile === 2) {
+        map[player.row][player.col] = 0;
+        addScore(10);
+        dotsRemaining--;
+      } else if (tile === 3) {
+        map[player.row][player.col] = 0;
+        addScore(50);
+        dotsRemaining--;
+        frightenedTimer = 420;
+        ghostCombo = 0;
+        ghosts.forEach(g => {
+          if (g.state === 'chase') {
+            g.dir = { x: -g.dir.x, y: -g.dir.y };
+            if (g.progress > 0) {
+              g.col = wrapCol(g.col - g.dir.x, g.row);
+              g.row = g.row - g.dir.y;
+              g.progress = 1 - g.progress;
+            }
+          }
+        });
+      }
+
+      if (dotsRemaining === 0) {
+        winGame();
+        return;
+      }
     }
   }
 
-  if (dotsRemaining === 0) {
-    winGame();
-  }
+  player.x = (player.col + player.dir.x * player.progress + 0.5) * TILE;
+  player.y = (player.row + player.dir.y * player.progress + 0.5) * TILE;
 }
 
 function updateGhosts() {
   if (frightenedTimer > 0) frightenedTimer--;
 
   ghosts.forEach(g => {
-    // 1. Nasa loob ng ghost house (nag-aantay o papunta sa pinto)
+    // 1. Inside Ghost House
     if (g.state === 'house') {
       if (g.exitTimer > 0) {
         g.exitTimer--;
-        // Mag-bounce nang konti sa loob habang naghihintay
-        g.y += Math.sin(g.exitTimer * 0.15) * 0.3;
+        g.y = (g.row + 0.5) * TILE + Math.sin(g.exitTimer * 0.2) * 2.5;
         return;
       }
-      // Step A: Igitna muna sa x = 13.5 * TILE (tapat ng pinto)
       const doorX = 13.5 * TILE;
       const exitY = 11.5 * TILE;
       if (Math.abs(g.x - doorX) > 1.5) {
-        g.x += Math.sign(doorX - g.x) * 1.4;
+        g.x += Math.sign(doorX - g.x) * 1.5;
       } else {
-        // Step B: Umakyat palabas ng gate papuntang row 11.5
         g.x = doorX;
-        g.y -= 1.4;
+        g.y -= 1.5;
         if (g.y <= exitY) {
-          g.y = exitY;
+          g.col = 13;
+          g.row = 11;
+          g.progress = 0;
+          g.x = 13.5 * TILE;
+          g.y = 11.5 * TILE;
           g.state = 'chase';
           g.dir = Math.random() < 0.5 ? DIRS.LEFT : DIRS.RIGHT;
         }
@@ -371,67 +382,66 @@ function updateGhosts() {
       return;
     }
 
-    // 2. Nasa labas ng maze (Chase / Frightened)
-    const speed = frightenedTimer > 0 ? g.speed * 0.6 : g.speed;
-    const col = Math.floor(g.x / TILE);
-    const row = Math.floor(g.y / TILE);
-    const centerX = (col + 0.5) * TILE;
-    const centerY = (row + 0.5) * TILE;
-    const distToCenter = Math.hypot(g.x - centerX, g.y - centerY);
+    // 2. Outside in Maze (pure tile-step movement)
+    const spd = frightenedTimer > 0 ? g.speed * 0.62 : g.speed;
 
-    if (distToCenter <= speed) {
+    if (g.progress === 0) {
       const options = [DIRS.UP, DIRS.DOWN, DIRS.LEFT, DIRS.RIGHT].filter(d => {
         if (d.x === -g.dir.x && d.y === -g.dir.y) return false;
-        return isTileOpen(col + d.x, row + d.y);
+        return isTileOpen(g.col + d.x, g.row + d.y);
       });
 
       if (options.length > 0) {
-        g.x = centerX;
-        g.y = centerY;
-
         if (frightenedTimer > 0) {
           g.dir = options[Math.floor(Math.random() * options.length)];
         } else {
-          let tx = player.x;
-          let ty = player.y;
+          let targetCol = player.col;
+          let targetRow = player.row;
           if (g.name === 'Pinky') {
-            tx += player.dir.x * TILE * 3;
-            ty += player.dir.y * TILE * 3;
+            targetCol += player.dir.x * 3;
+            targetRow += player.dir.y * 3;
           } else if (g.name === 'Inky') {
-            tx -= player.dir.x * TILE * 2;
-            ty -= player.dir.y * TILE * 2;
-          } else if (g.name === 'Clyde' && Math.hypot(g.x - player.x, g.y - player.y) < TILE * 6) {
-            tx = 0;
-            ty = ROWS * TILE;
+            targetCol -= player.dir.x * 2;
+            targetRow -= player.dir.y * 2;
+          } else if (g.name === 'Clyde' && Math.hypot(g.col - player.col, g.row - player.row) < 6) {
+            targetCol = 1;
+            targetRow = ROWS - 2;
           }
 
           options.sort((a, b) => {
-            const distA = Math.hypot((centerX + a.x * TILE) - tx, (centerY + a.y * TILE) - ty);
-            const distB = Math.hypot((centerX + b.x * TILE) - tx, (centerY + b.y * TILE) - ty);
+            const distA = Math.hypot((g.col + a.x) - targetCol, (g.row + a.y) - targetRow);
+            const distB = Math.hypot((g.col + b.x) - targetCol, (g.row + b.y) - targetRow);
             return distA - distB;
           });
           g.dir = options[0];
         }
-      } else if (!isTileOpen(col + g.dir.x, row + g.dir.y)) {
-        g.x = centerX;
-        g.y = centerY;
+      } else {
         g.dir = { x: -g.dir.x, y: -g.dir.y };
       }
     }
 
-    g.x += g.dir.x * speed;
-    g.y += g.dir.y * speed;
-    wrapTunnel(g);
+    g.progress += spd;
+    if (g.progress >= 1) {
+      g.col = wrapCol(g.col + g.dir.x, g.row);
+      g.row = g.row + g.dir.y;
+      g.progress = 0;
+    }
 
-    // Banggaan kay Pac-Man
+    g.x = (g.col + g.dir.x * g.progress + 0.5) * TILE;
+    g.y = (g.row + g.dir.y * g.progress + 0.5) * TILE;
+
+    // Collision with Pac-Man
     if (Math.hypot(g.x - player.x, g.y - player.y) < TILE * 0.75) {
       if (frightenedTimer > 0) {
         ghostCombo++;
         addScore(200 * ghostCombo);
+        g.col = 13;
+        g.row = 14;
+        g.progress = 0;
         g.x = 13.5 * TILE;
         g.y = 14.5 * TILE;
         g.state = 'house';
-        g.exitTimer = 90;
+        g.exitTimer = 80;
       } else {
         handlePlayerDeath();
       }
